@@ -17,6 +17,25 @@ let osc, noiseOsc;
 let lastAmp = 0;
 let audioStarted = false;
 
+// Intro
+let introState = 'showing'; // 'showing' | 'fading' | 'done'
+let introAlpha = 0;         // fades in
+let introFadeOut = 0;       // fades out
+let introTimer = 0;
+let introDuration = 380;    // frames before fade begins
+let lines = [
+  { text: 'somewhere on the forest floor',  delay: 40,  size: 13, italic: true  },
+  { text: 'she lives.',                      delay: 90,  size: 13, italic: true  },
+  { text: '',                                delay: 140, size: 0,  italic: false },
+  { text: 'raise your hand.',                delay: 160, size: 11, italic: false },
+  { text: 'hold very still.',                delay: 210, size: 11, italic: false },
+  { text: 'wait.',                           delay: 270, size: 11, italic: false },
+  { text: '',                                delay: 300, size: 0,  italic: false },
+  { text: 'she will come to you',            delay: 320, size: 10, italic: true  },
+  { text: 'when she is ready.',              delay: 350, size: 10, italic: true  },
+];
+let lineAlphas = [];
+
 function preload() {
   handPose = ml5.handPose({ flipped: true });
 }
@@ -43,10 +62,13 @@ function setup() {
   osc.amp(0); osc.start();
   noiseOsc = new p5.Noise('pink');
   noiseOsc.amp(0); noiseOsc.start();
+
+  for (let i = 0; i < lines.length; i++) lineAlphas.push(0);
 }
 
 function mousePressed() {
   if (!audioStarted) { getAudioContext().resume(); audioStarted = true; }
+  if (introState === 'showing' && introTimer > 60) introState = 'fading';
 }
 
 function draw() {
@@ -81,6 +103,8 @@ function draw() {
   drawHandGlow();
   drawStars();
   drawUI();
+
+  if (introState !== 'done') drawIntro();
 }
 
 function drawStars() {
@@ -94,6 +118,79 @@ function drawStars() {
     ellipse(sx, sy, ss, ss);
   }
   randomSeed();
+}
+
+function drawIntro() {
+  introTimer++;
+
+  // Fade entire overlay out after duration
+  if (introTimer > introDuration && introState === 'showing') {
+    introState = 'fading';
+  }
+
+  if (introState === 'fading') {
+    introFadeOut += 2.5;
+    if (introFadeOut >= 255) { introState = 'done'; return; }
+  }
+
+  let overlayAlpha = introState === 'fading' ? map(introFadeOut, 0, 255, 210, 0) : 210;
+
+  // Dark overlay
+  noStroke();
+  fill(8, 12, 8, overlayAlpha);
+  rect(0, 0, width, height);
+
+  // Tiny floating particles in bg during intro
+  randomSeed(99);
+  for (let i = 0; i < 40; i++) {
+    let px = random(width);
+    let py = random(height);
+    let pa = sin((introTimer * 0.01 + i) * 0.7) * 0.5 + 0.5;
+    fill(180, 200, 160, overlayAlpha * pa * 0.15);
+    ellipse(px, py, random(1, 3), random(1, 3));
+  }
+  randomSeed();
+
+  // Lines
+  let cx = width / 2;
+  let cy = height / 2 - 60;
+  let lineHeight = 36;
+
+  textAlign(CENTER);
+  for (let i = 0; i < lines.length; i++) {
+    let l = lines[i];
+    if (l.size === 0) continue;
+    if (introTimer >= l.delay) {
+      lineAlphas[i] = min(lineAlphas[i] + 3, 255);
+    }
+    let a = lineAlphas[i] * (overlayAlpha / 210);
+    if (a <= 0) continue;
+
+    if (l.italic) {
+      textFont('Georgia');
+      textStyle(ITALIC);
+    } else {
+      textFont('monospace');
+      textStyle(NORMAL);
+    }
+    textSize(l.size * (width / 800) + l.size); // responsive
+    fill(220, 215, 200, a);
+    text(l.text, cx, cy + i * lineHeight);
+  }
+
+  // Click to begin — pulses at bottom
+  if (introTimer > 300) {
+    let pulse = map(sin(introTimer * 0.06), -1, 1, 60, 160);
+    let pa = pulse * (overlayAlpha / 210);
+    textFont('monospace');
+    textStyle(NORMAL);
+    textSize(9);
+    fill(180, 175, 160, pa);
+    text('click anywhere to begin', cx, height - 40);
+  }
+
+  textAlign(LEFT);
+  textStyle(NORMAL);
 }
 
 function drawFloor() {
@@ -204,6 +301,9 @@ class Moth {
     this.lastFlower = createVector(x, y);
     this.wanderAngle = random(TWO_PI);
     this.landOffsetY = -12;
+    this.destination = createVector(random(80, width - 80), random(80, height - 80));
+    this.destTimer = 0;
+    this.destInterval = floor(random(80, 160));
   }
 
   update() {
@@ -262,7 +362,7 @@ class Moth {
 
     if (!this.landed) {
       this.vel.add(this.acc);
-      this.vel.limit(this.scared ? 4.5 : map(trust, 0, 1, 1.2, 2.6));
+      this.vel.limit(this.scared ? 4.5 : map(trust, 0, 1, 2.0, 3.2));
       this.vel.mult(0.88);
       this.pos.add(this.vel);
       let m = 60;
@@ -302,8 +402,25 @@ class Moth {
   }
 
   wander() {
-    this.wanderAngle += random(-0.12, 0.12);
-    this.acc.add(createVector(cos(this.wanderAngle), sin(this.wanderAngle)).mult(0.35));
+    this.destTimer++;
+    let dToDest = dist(this.pos.x, this.pos.y, this.destination.x, this.destination.y);
+    if (this.destTimer > this.destInterval || dToDest < 30) {
+      this.destination.x = random(80, width - 80);
+      this.destination.y = random(80, height - 80);
+      this.destInterval = floor(random(80, 180));
+      this.destTimer = 0;
+    }
+    // Steer toward destination
+    let dx = this.destination.x - this.pos.x;
+    let dy = this.destination.y - this.pos.y;
+    let d = sqrt(dx * dx + dy * dy);
+    let force = map(d, 0, 300, 0.2, 1.4);
+    this.acc.x += (dx / d) * force;
+    this.acc.y += (dy / d) * force;
+    // Slight organic flutter on path
+    this.wanderAngle += random(-0.2, 0.2);
+    this.acc.x += cos(this.wanderAngle) * 0.2;
+    this.acc.y += sin(this.wanderAngle) * 0.2;
   }
 
   // Iridescent color: cycles through hues smoothly
